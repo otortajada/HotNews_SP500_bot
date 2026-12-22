@@ -34,7 +34,7 @@ FEED_URL = (
 )
 FEED_URL_6K = FEED_URL.replace("type=8-K", "type=6-K")
 MODO_CARTERA = False      # se activa en main() si hay cartera (avisa de todo, no solo de lo "relevante")
-GN_LOTE = 6               # valores consultados por pasada en la vía Google News de GlobeNewswire
+GN_LOTE = 3               # valores consultados por pasada en la vía Google News de GlobeNewswire
 POR_PAGINA = 100  # máximo que admite el SEC
 PAGINAS = 5       # hasta 500 filings hacia atrás (cubre varias horas)
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -1284,9 +1284,10 @@ def revisar_globenewswire_google(ctx):
                                    timeout=(10, 20), exit_en_403=False)
             entradas = feedparser.parse(r.content).entries
         except Exception as ex:
-            print(f"  GlobeNewswire (Google): no disponible ({type(ex).__name__})")
-            continue
+            print(f"  GlobeNewswire (Google): no disponible ({type(ex).__name__}); sigo en la próxima pasada")
+            break  # normalmente 429 (demasiadas peticiones): no insistir en esta pasada
         hechos.add(t)
+        time.sleep(3)  # Google News limita las peticiones (el escáner usa la misma IP)
         for en in entradas:
             gid = en.get("id") or en.get("link")
             if not gid or gid in vistos:
