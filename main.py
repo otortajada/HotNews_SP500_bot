@@ -21,6 +21,12 @@ SEC_USER_AGENT = os.environ.get("SEC_USER_AGENT")
 ALPACA_KEY = os.environ.get("ALPACA_KEY")
 ALPACA_SECRET = os.environ.get("ALPACA_SECRET")
 ENVIAR_PRUEBA = os.environ.get("ENVIAR_PRUEBA", "").lower() == "true"
+# Cartera privada (secret de Actions, nunca en el repositorio): tickers separados por comas,
+# espacios o saltos de línea. Si está definida, el bot solo vigila estos valores.
+CARTERA_RAW = os.environ.get("CARTERA", "")
+# Enlace (secret) a una hoja de Google Sheets con una columna de tickers, compartida con enlace.
+# Tiene prioridad sobre CARTERA; si falla o está vacía se usa CARTERA como respaldo.
+CARTERA_URL = os.environ.get("CARTERA_URL", "").strip()
 
 FEED_URL = (
     "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K"
@@ -153,6 +159,51 @@ def get_con_reintentos(url, headers, intentos=3, timeout=(10, 45), exit_en_403=T
             if n < intentos:
                 time.sleep(5 * n)
     raise FeedNoDisponible(str(ultimo))
+
+
+def _tickers_de_texto(texto):
+    return {t.replace(".", "-") for t in re.split(r"[\s,;]+", texto.upper()) if t}
+
+
+def cargar_cartera_hoja():
+    """Tickers de la hoja de Google Sheets (CARTERA_URL). Vacío si no hay enlace o falla.
+    Nunca se imprime la URL ni el error de requests (que la incluye): el enlace es secreto."""
+    m = re.search(r"/d/([A-Za-z0-9_-]+)", CARTERA_URL)
+    if not m:
+        if CARTERA_URL:
+            print("CARTERA_URL no tiene el formato de un enlace de Google Sheets.")
+        return set()
+    url = f"https://docs.google.com/spreadsheets/d/{m.group(1)}/export?format=csv"
+    try:
+        r = requests.get(url, timeout=(10, 30))
+        r.raise_for_status()
+        filas = r.text.splitlines()
+    except Exception as ex:
+        print(f"No se pudo leer la hoja de la cartera ({type(ex).__name__}); uso el respaldo.")
+        return set()
+    # Primera columna; se ignora la cabecera "ticker"
+    tickers = {t for f in filas[1:] for t in _tickers_de_texto(f.split(",")[0])}
+    if not tickers:
+        print("La hoja de la cartera está vacía; uso el respaldo.")
+    return tickers
+
+
+def cargar_cartera():
+    """Cartera: hoja de Google Sheets si responde; si no, el secret CARTERA. Vacío si ninguna."""
+    return cargar_cartera_hoja() or _tickers_de_texto(CARTERA_RAW)
+
+
+def ocultar_cartera_en_logs(cartera):
+    """Los logs de Actions de un repositorio público son visibles: tapa los tickers de la cartera."""
+    patron = re.compile(r"(?<![A-Za-z0-9-])(" + "|".join(
+        re.escape(t) for t in sorted(cartera, key=len, reverse=True)) + r")(?![A-Za-z0-9-])")
+    imprimir = print
+
+    def print_seguro(*args, **kwargs):
+        imprimir(*(patron.sub("***", str(a)) for a in args), **kwargs)
+
+    import builtins
+    builtins.print = print_seguro
 
 
 def cargar_lista(ruta):
@@ -1172,13 +1223,19 @@ def main():
         print("Mensaje de prueba enviado." if ok else "Falló el mensaje de prueba.")
 
     headers = {"User-Agent": SEC_USER_AGENT}
-    sp500 = cargar_lista(SP500_FILE)
-    extra = cargar_lista(EXTRA_FILE)
-    vigilados = sp500 | extra
+    cartera = cargar_cartera()
+    if cartera:
+        ocultar_cartera_en_logs(cartera)
+        sp500, extra = set(), cartera
+        vigilados = cartera
+    else:
+        sp500 = cargar_lista(SP500_FILE)
+        extra = cargar_lista(EXTRA_FILE)
+        vigilados = sp500 | extra
     mapa_cik = cargar_mapa_cik(headers)
     con_cik = {t for ts in mapa_cik.values() for t in ts}
     sin_cik = sorted(vigilados - con_cik)
-    print(f"Lista: {len(sp500)} del S&P 500 + {len(extra)} extra; "
+    print(("Modo cartera: " if cartera else "") + f"Lista: {len(sp500)} del S&P 500 + {len(extra)} extra; "
           f"{len(vigilados) - len(sin_cik)} encontrados en el SEC."
           + (f" Sin datos: {', '.join(sin_cik[:15])}" if sin_cik else ""))
 
