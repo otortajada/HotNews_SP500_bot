@@ -1,5 +1,7 @@
 name: Bot Alertas Bolsa
 
+# Sin 'schedule': GitHub desactiva a los 60 días sin actividad los workflows programados
+# de repos públicos. El disparo lo hace cron-job.org (workflow_dispatch) cada minuto.
 on:
   workflow_dispatch:
     inputs:
@@ -7,8 +9,6 @@ on:
         description: "Enviar mensaje de prueba a Telegram"
         type: boolean
         default: false
-  schedule:
-    - cron: '*/5 * * * *'
 
 permissions:
   contents: read
