@@ -47,5 +47,6 @@ jobs:
           ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
           ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
           CARTERA: ${{ secrets.CARTERA }}
+          CARTERA_URL: ${{ secrets.CARTERA_URL }}
           ENVIAR_PRUEBA: ${{ inputs.prueba }}
         run: python main.py

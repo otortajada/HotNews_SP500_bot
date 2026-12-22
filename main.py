@@ -24,6 +24,9 @@ ENVIAR_PRUEBA = os.environ.get("ENVIAR_PRUEBA", "").lower() == "true"
 # Cartera privada (secret de Actions, nunca en el repositorio): tickers separados por comas,
 # espacios o saltos de línea. Si está definida, el bot solo vigila estos valores.
 CARTERA_RAW = os.environ.get("CARTERA", "")
+# Enlace (secret) a una hoja de Google Sheets con una columna de tickers, compartida con enlace.
+# Tiene prioridad sobre CARTERA; si falla o está vacía se usa CARTERA como respaldo.
+CARTERA_URL = os.environ.get("CARTERA_URL", "").strip()
 
 FEED_URL = (
     "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K"
@@ -158,9 +161,36 @@ def get_con_reintentos(url, headers, intentos=3, timeout=(10, 45), exit_en_403=T
     raise FeedNoDisponible(str(ultimo))
 
 
+def _tickers_de_texto(texto):
+    return {t.replace(".", "-") for t in re.split(r"[\s,;]+", texto.upper()) if t}
+
+
+def cargar_cartera_hoja():
+    """Tickers de la hoja de Google Sheets (CARTERA_URL). Vacío si no hay enlace o falla.
+    Nunca se imprime la URL ni el error de requests (que la incluye): el enlace es secreto."""
+    m = re.search(r"/d/([A-Za-z0-9_-]+)", CARTERA_URL)
+    if not m:
+        if CARTERA_URL:
+            print("CARTERA_URL no tiene el formato de un enlace de Google Sheets.")
+        return set()
+    url = f"https://docs.google.com/spreadsheets/d/{m.group(1)}/export?format=csv"
+    try:
+        r = requests.get(url, timeout=(10, 30))
+        r.raise_for_status()
+        filas = r.text.splitlines()
+    except Exception as ex:
+        print(f"No se pudo leer la hoja de la cartera ({type(ex).__name__}); uso el respaldo.")
+        return set()
+    # Primera columna; se ignora la cabecera "ticker"
+    tickers = {t for f in filas[1:] for t in _tickers_de_texto(f.split(",")[0])}
+    if not tickers:
+        print("La hoja de la cartera está vacía; uso el respaldo.")
+    return tickers
+
+
 def cargar_cartera():
-    """Tickers del secret CARTERA (formato SEC: BRK.B -> BRK-B). Vacío si no está definido."""
-    return {t.replace(".", "-") for t in re.split(r"[\s,;]+", CARTERA_RAW.upper()) if t}
+    """Cartera: hoja de Google Sheets si responde; si no, el secret CARTERA. Vacío si ninguna."""
+    return cargar_cartera_hoja() or _tickers_de_texto(CARTERA_RAW)
 
 
 def ocultar_cartera_en_logs(cartera):
