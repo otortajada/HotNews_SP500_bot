@@ -32,6 +32,9 @@ FEED_URL = (
     "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&type=8-K"
     "&company=&dateb=&owner=include&count={count}&start={start}&output=atom"
 )
+FEED_URL_6K = FEED_URL.replace("type=8-K", "type=6-K")
+MODO_CARTERA = False      # se activa en main() si hay cartera (avisa de todo, no solo de lo "relevante")
+GN_LOTE = 6               # valores consultados por pasada en la vía Google News de GlobeNewswire
 POR_PAGINA = 100  # máximo que admite el SEC
 PAGINAS = 5       # hasta 500 filings hacia atrás (cubre varias horas)
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -942,7 +945,7 @@ def categoria_nota(titular):
     for nombre, patron in CATEGORIAS_NOTA.items():
         if patron.search(titular):
             return nombre
-    return None
+    return "Otras noticias" if MODO_CARTERA else None
 
 
 def vigilados_en_nota(entrada, vigilados, claves_nombre):
@@ -1185,11 +1188,11 @@ def id_filing(entrada):
     return m.group(1) if m else entrada.get("link", "")
 
 
-def descargar_entradas(headers, vistos_set, primera_vez):
+def descargar_entradas(headers, vistos_set, primera_vez, url_base=FEED_URL):
     """Lee páginas del feed del SEC hasta llegar a filings ya vistos."""
     entradas = []
     for pagina in range(PAGINAS):
-        url = FEED_URL.format(count=POR_PAGINA, start=pagina * POR_PAGINA)
+        url = url_base.format(count=POR_PAGINA, start=pagina * POR_PAGINA)
         try:
             r = get_con_reintentos(url, headers)
         except FeedNoDisponible as e:
@@ -1212,6 +1215,106 @@ def descargar_entradas(headers, vistos_set, primera_vez):
     return entradas
 
 
+def revisar_6k(ctx, mapa_cik):
+    """Avisa de los 6-K (empresas extranjeras) de la cartera. La primera vez solo memoriza."""
+    estado = ctx["estado"]
+    primera = "filings6k" not in estado
+    lista = estado.setdefault("filings6k", [])
+    vistos = set(lista)
+    try:
+        entradas = descargar_entradas(ctx["headers"], vistos, primera, FEED_URL_6K)
+    except (FeedNoDisponible, SystemExit) as e:
+        print(f"  6-K: no disponible ({e})")
+        return
+    enviados = 0
+    for e in reversed(entradas):
+        acc = id_filing(e)
+        if not acc or acc in vistos:
+            continue
+        lista.append(acc)
+        vistos.add(acc)
+        if primera:
+            continue
+        m = TITLE_RE.match(e.get("title", ""))
+        if not m:
+            continue
+        cands = [t for t in mapa_cik.get(m["cik"], []) if t in ctx["vigilados"]]
+        if not cands:
+            continue
+        t = cands[0]
+        link = e.get("link", "")
+        mensaje = (f"📄 <b>6-K: {html.escape(t)}</b> — {html.escape(limpiar_nombre(m['name']))}\n"
+                   f"Informe de empresa extranjera (equivale a un 8-K). "
+                   f"<a href=\"{html.escape(link)}\">Abrir en el SEC</a>")
+        if enviar_telegram(mensaje):
+            enviados += 1
+        else:
+            lista.remove(acc)
+            vistos.discard(acc)
+    print(f"  6-K: {len(entradas)} leídos · {enviados} avisos" + (" (primera lectura)" if primera else ""))
+
+
+def revisar_globenewswire_google(ctx):
+    """GlobeNewswire bloquea la lectura directa (403): se cubre con Google News filtrado a su web.
+    Rota por los valores de la cartera, GN_LOTE por pasada. Hasta completar la primera vuelta
+    solo memoriza, para no mandar una ráfaga de noticias de las últimas 24 h."""
+    estado = ctx["estado"]
+    tickers = sorted(ctx["vigilados"])
+    if not tickers:
+        return
+    lista = estado.setdefault("gn_vistos", [])
+    vistos = set(lista)
+    hechos = set(estado.setdefault("gn_hechos", []))
+    silencio = not estado.get("gn_listo")
+    i = estado.get("gn_idx", 0) % len(tickers)
+    lote = [tickers[(i + k) % len(tickers)] for k in range(min(GN_LOTE, len(tickers)))]
+    estado["gn_idx"] = (i + len(lote)) % len(tickers)
+    enviados = 0
+    for t in lote:
+        nombre = nombre_para_buscar(NOMBRES_SEC.get(t, ""))
+        terminos = ([f'"{nombre}"'] if len(nombre) >= 4 else []) + ([f'"{t}"'] if len(t) >= 4 else [])
+        if not terminos:
+            hechos.add(t)
+            continue
+        q = f"({' OR '.join(terminos)}) site:globenewswire.com when:1d"
+        url = "https://news.google.com/rss/search?" + urlencode(
+            {"q": q, "hl": "en-US", "gl": "US", "ceid": "US:en"})
+        try:
+            r = get_con_reintentos(url, {"User-Agent": NOTICIAS_UA}, intentos=1,
+                                   timeout=(10, 20), exit_en_403=False)
+            entradas = feedparser.parse(r.content).entries
+        except Exception as ex:
+            print(f"  GlobeNewswire (Google): no disponible ({type(ex).__name__})")
+            continue
+        hechos.add(t)
+        for en in entradas:
+            gid = en.get("id") or en.get("link")
+            if not gid or gid in vistos:
+                continue
+            lista.append(gid)
+            vistos.add(gid)
+            titulo = " ".join(en.get("title", "").split())
+            if silencio or "globenewswire" not in (titulo + str(en.get("source", ""))).lower():
+                continue
+            if EXCLUIR_NOTA_RE.search(titulo):
+                continue
+            mensaje = (f"📰 <b>{html.escape(t)}</b> — nota de prensa en GlobeNewswire\n"
+                       f"{html.escape(titulo)}\n"
+                       f"<a href=\"{html.escape(en.get('link', ''))}\">Abrir (vía Google News)</a>")
+            if enviar_telegram(mensaje):
+                enviados += 1
+            else:
+                lista.remove(gid)
+                vistos.discard(gid)
+    estado["gn_hechos"] = sorted(hechos)
+    if silencio and hechos >= set(tickers):
+        estado["gn_listo"] = True
+        print("  GlobeNewswire (Google): primera vuelta completa; desde ahora avisa.")
+    estado["gn_vistos"] = lista[-MAX_SEEN:]
+    print(f"  GlobeNewswire (Google): {len(lote)} valores · {enviados} avisos"
+          + (" (primera vuelta, sin avisar)" if silencio else ""))
+
+
 def main():
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         sys.exit("Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID.")
@@ -1224,6 +1327,8 @@ def main():
 
     headers = {"User-Agent": SEC_USER_AGENT}
     cartera = cargar_cartera()
+    global MODO_CARTERA
+    MODO_CARTERA = bool(cartera)
     if cartera:
         ocultar_cartera_en_logs(cartera)
         sp500, extra = set(), cartera
@@ -1285,6 +1390,8 @@ def main():
 
         items = set(ITEM_RE.findall(e.get("summary", "")))
         relevantes = sorted(items & set(ITEMS_RELEVANTES))
+        if MODO_CARTERA:  # de tu cartera interesa todo, salvo los 8-K de solo anexos (9.01)
+            relevantes = sorted(items - {"9.01"}) or ([] if items else ["8.01"])
         avisar = bool(relevantes) or not ITEMS_RELEVANTES
         print(f"  {candidatos[0]}: puntos {sorted(items) or 'sin detectar'} -> "
               f"{'AVISO' if avisar else 'descartado'}")
@@ -1302,6 +1409,9 @@ def main():
 
     if AVISAR_CON_NOTA:
         revisar_notas(ctx, primera_vez_notas)
+    if MODO_CARTERA:
+        revisar_6k(ctx, mapa_cik)
+        revisar_globenewswire_google(ctx)
 
     guardar_estado(estado)
 
