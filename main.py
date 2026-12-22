@@ -34,7 +34,8 @@ FEED_URL = (
 )
 FEED_URL_6K = FEED_URL.replace("type=8-K", "type=6-K")
 MODO_CARTERA = False      # se activa en main() si hay cartera (avisa de todo, no solo de lo "relevante")
-GN_LOTE = 3               # valores consultados por pasada en la vía Google News de GlobeNewswire
+GN_LOTE = int(os.environ.get("GN_LOTE", "0"))  # 0 = apagado (Google News ya limita al escáner con 429)
+GN_LOTE_NOTA = 3               # valores consultados por pasada en la vía Google News de GlobeNewswire
 POR_PAGINA = 100  # máximo que admite el SEC
 PAGINAS = 5       # hasta 500 filings hacia atrás (cubre varias horas)
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -1260,7 +1261,7 @@ def revisar_globenewswire_google(ctx):
     solo memoriza, para no mandar una ráfaga de noticias de las últimas 24 h."""
     estado = ctx["estado"]
     tickers = sorted(ctx["vigilados"])
-    if not tickers:
+    if not tickers or GN_LOTE <= 0:
         return
     lista = estado.setdefault("gn_vistos", [])
     vistos = set(lista)
