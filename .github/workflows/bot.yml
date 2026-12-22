@@ -46,5 +46,6 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           ALPACA_KEY: ${{ secrets.ALPACA_KEY }}
           ALPACA_SECRET: ${{ secrets.ALPACA_SECRET }}
+          CARTERA: ${{ secrets.CARTERA }}
           ENVIAR_PRUEBA: ${{ inputs.prueba }}
         run: python main.py
