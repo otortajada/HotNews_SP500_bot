@@ -455,7 +455,7 @@ def extracto_comunicado(texto):
 
 
 def descargar_texto(url, headers):
-    r = get_con_reintentos(url, headers, intentos=2, timeout=(10, 30), exit_en_403=False)
+    r = get_con_reintentos(url, headers, intentos=3, timeout=(10, 30), exit_en_403=False)
     try:
         crudo = r.content.decode("utf-8")
     except UnicodeDecodeError:
@@ -488,7 +488,7 @@ def documentos_filing(url_indice, headers):
 
 def documentos_para_resumen(url_indice, headers, maximo_anexos=3):
     """URLs del documento principal y de los anexos útiles (EX-99, EX-10, EX-4...) de un filing."""
-    r = get_con_reintentos(url_indice, headers, intentos=2, timeout=(10, 30), exit_en_403=False)
+    r = get_con_reintentos(url_indice, headers, intentos=3, timeout=(10, 30), exit_en_403=False)
     principal, anexos = None, []
     for fila in re.findall(r"(?is)<tr[^>]*>(.*?)</tr>", r.text):
         celdas = re.findall(r"(?is)<td[^>]*>(.*?)</td>", fila)
@@ -569,6 +569,28 @@ def resumir_texto(texto, nombre, ticker):
     return (resp or None), (None if resp else "el resumen salió vacío")
 
 
+ULTIMO_ERROR_RESUMEN = [None]
+
+
+def explicacion_o_aplazar(ctx, acc, entrada, nombre, ticker, texto_directo=None, minutos=10):
+    """Resumen HTML del documento, o None si hay que aplazar el aviso unos minutos porque no se
+    ha podido leer (p. ej. la web del SEC da 504): se reintenta en la próxima pasada y, pasados
+    `minutos`, se avisa igualmente diciendo que no se ha podido leer."""
+    bloque = bloque_explicacion(entrada, ctx["headers"], nombre, ticker, texto_directo)
+    error = ULTIMO_ERROR_RESUMEN[0]
+    aplazados = ctx["estado"].setdefault("aplazados", {})
+    ahora = datetime.now(timezone.utc)
+    for k in [k for k, v in aplazados.items() if not _reciente(v, 3, ahora)]:
+        del aplazados[k]
+    if error and ("leer" in error or "abrir" in error or "resumirlo" in error):
+        primero = aplazados.setdefault(acc, ahora.isoformat())
+        if _reciente(primero, minutos / 60, ahora):
+            print(f"  resumen no disponible ({error}); aplazo el aviso y reintento en la próxima pasada")
+            return None
+    aplazados.pop(acc, None)
+    return bloque
+
+
 def bloque_explicacion(entrada, headers, nombre, ticker, texto_directo=None):
     """HTML del resumen, o un aviso honesto de que no se ha podido leer.
     Con texto_directo (p. ej. una nota de prensa ya descargada) no se vuelve a descargar nada."""
@@ -576,6 +598,7 @@ def bloque_explicacion(entrada, headers, nombre, ticker, texto_directo=None):
         texto, error = resumir_texto(recortar(" ".join(texto_directo.split()), 28000), nombre, ticker)
     else:
         texto, error = explicar_filing(entrada, headers, nombre, ticker)
+    ULTIMO_ERROR_RESUMEN[0] = error
     if texto:
         m = re.match(r"\s*VALORACI[ÓO]N:\s*(POSITIVA|NEUTRAL|NEGATIVA)\s*\n?", texto, re.I)
         if m:
@@ -972,9 +995,24 @@ def _otras_empresas(mencionados):
     return "👀 También menciona: " + " · ".join(partes)
 
 
+ITEMS_ETIQUETAS = {
+    "1.01": "Acuerdo material", "1.02": "Fin de acuerdo material", "1.03": "Quiebra / concurso",
+    "2.01": "Adquisición o venta completada", "2.02": "Resultados financieros",
+    "2.03": "Nueva deuda u obligación", "2.04": "Aceleración de deuda",
+    "2.05": "Costes de reestructuración", "2.06": "Deterioro de activos",
+    "3.01": "Aviso de incumplimiento de cotización", "3.02": "Venta de acciones no registrada (posible dilución)",
+    "3.03": "Cambio en los derechos de los accionistas", "4.01": "Cambio de auditor",
+    "4.02": "Cuentas no fiables (reformulación)", "5.01": "Cambio de control",
+    "5.02": "Cambios en directivos o consejo", "5.03": "Cambio de estatutos",
+    "5.07": "Votación de accionistas", "7.01": "Comunicación voluntaria (Reg FD)",
+    "8.01": "Otros eventos",
+}
+
+
 def _tipo(item):
     """'1.01: ACUERDO MATERIAL' en negrita."""
-    return f"<b>{html.escape(item)}: {html.escape(ITEMS_RELEVANTES.get(item, 'Otro').upper())}</b>"
+    nombre = ITEMS_ETIQUETAS.get(item) or ITEMS_RELEVANTES.get(item, "Otro")
+    return f"<b>{html.escape(item)}: {html.escape(nombre.upper())}</b>"
 
 
 def _ensamblar(cabecera, precios, noticia, mencionados, enlaces):
@@ -1157,7 +1195,11 @@ def tramitar_8k(ctx, e, nombre, ticker, motivos, acc):
     webull, otras, precios = extras_aviso(ctx, ticker, mencionados, (noticia or {}).get("fecha"))
     etiqueta = ("🏷 Nota de prensa + 8-K" if noticia
                 else "🏷 Solo 8-K (no encuentro nota de prensa)")
-    explicacion = (bloque_explicacion(e, headers, nombre, ticker) if MODO_CARTERA else "")
+    explicacion = ""
+    if MODO_CARTERA:
+        explicacion = explicacion_o_aplazar(ctx, acc, e, nombre, ticker)
+        if explicacion is None:
+            return False  # se reintentará en la próxima pasada
     mensaje = armar_mensaje(ticker, nombre, motivos, extractos, link, noticia, webull,
                             otras, precios, etiqueta, explicacion)
     if len(mensaje) > 4000:  # límite de Telegram: 4096
@@ -1361,7 +1403,11 @@ def revisar_6k(ctx, mapa_cik):
         t = cands[0]
         link = e.get("link", "")
         nombre = limpiar_nombre(m["name"])
-        explicacion = bloque_explicacion(e, ctx["headers"], nombre, t)
+        explicacion = explicacion_o_aplazar(ctx, acc, e, nombre, t)
+        if explicacion is None:  # no se pudo leer: se reintenta en la próxima pasada
+            lista.remove(acc)
+            vistos.discard(acc)
+            continue
         mensaje = (f"📄 <b>6-K: {html.escape(t)}</b> — {html.escape(nombre)}\n"
                    f"{explicacion}\n\nInforme de empresa extranjera (equivale a un 8-K)\n"
                    f"🔗 <a href=\"{html.escape(link)}\">Abrir en el SEC</a>")
