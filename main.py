@@ -72,6 +72,10 @@ FEEDS_NOTAS = [
 ]
 # Qué notas merecen aviso (se mira solo el titular). Se puede editar libremente.
 CATEGORIAS_NOTA = {
+    "Junta de accionistas / votación": re.compile(
+        r"\b((?:annual|extraordinary|special)(?: general)? (?:meeting|shareholder)|shareholders? "
+        r"(?:meeting|vote|approv\w+)|results of (?:the )?(?:\w+ ){0,3}(?:meeting|vote)|"
+        r"name change|change (?:of|its) name|reverse (?:stock )?split)\b", re.I),
     "Resultados financieros": re.compile(
         r"\b(results|earnings|quarter(?:ly)?|fiscal (?:year|20\d\d)|full[- ]year|Q[1-4])\b", re.I),
     "Adquisición / fusión": re.compile(
@@ -527,8 +531,17 @@ def explicar_filing(entrada, headers, nombre, ticker):
         texto = "\n\n".join(f"### {t}\n{recortar(' '.join(x.split()), 9000)}" for t, x in partes)[:28000]
     except Exception as ex:
         return None, f"no he podido leer el documento ({type(ex).__name__})"
+    return resumir_texto(texto, nombre, ticker)
+
+
+def resumir_texto(texto, nombre, ticker):
+    """Resumen en español (Claude) de un texto de la SEC o de una nota de prensa.
+    Devuelve (texto, error)."""
+    clave = os.environ.get("ANTHROPIC_API_KEY", "")
+    if not clave:
+        return None, "falta la clave de Claude (ANTHROPIC_API_KEY)"
     prompt = (
-        f"Eres un analista que explica a un pequeño inversor un documento presentado ante la SEC por "
+        f"Eres un analista que explica a un pequeño inversor un comunicado o documento publicado por "
         f"{nombre} ({ticker}). Responde SOLO en español, en texto plano, sin Markdown:\n"
         "1) Hasta 4 líneas con qué anuncia el documento, con las cifras clave si constan "
         "(importes, precios, número de acciones o warrants, fechas, contrapartes).\n"
@@ -555,9 +568,13 @@ def explicar_filing(entrada, headers, nombre, ticker):
     return (resp or None), (None if resp else "el resumen salió vacío")
 
 
-def bloque_explicacion(entrada, headers, nombre, ticker):
-    """HTML del resumen, o un aviso honesto de que no se ha podido leer."""
-    texto, error = explicar_filing(entrada, headers, nombre, ticker)
+def bloque_explicacion(entrada, headers, nombre, ticker, texto_directo=None):
+    """HTML del resumen, o un aviso honesto de que no se ha podido leer.
+    Con texto_directo (p. ej. una nota de prensa ya descargada) no se vuelve a descargar nada."""
+    if texto_directo:
+        texto, error = resumir_texto(recortar(" ".join(texto_directo.split()), 28000), nombre, ticker)
+    else:
+        texto, error = explicar_filing(entrada, headers, nombre, ticker)
     if texto:
         return "📝 <b>Qué dice</b>\n" + html.escape(texto[:1200])
     return f"⚠ <i>Sin resumen: {html.escape(error or 'no disponible')}. Abre el enlace para leerlo.</i>"
@@ -991,11 +1008,15 @@ def armar_mensaje(ticker, nombre, motivos, extractos, link, noticia=None, webull
 
 
 def armar_mensaje_nota(ticker, nombre, categoria, etiqueta, resumen, nota_link, fuente,
-                       link_8k=None, webull=None, mencionados=(), precios=()):
+                       link_8k=None, webull=None, mencionados=(), precios=(), explicacion=""):
     """Aviso disparado por una nota de prensa."""
     cuerpo = f"<b>{html.escape(categoria.upper())}</b>"
+    if explicacion.startswith("📝"):  # resumen en español: sustituye al extracto en inglés
+        resumen = ""
     if resumen:
         cuerpo += f"\n<i>{html.escape(resumen)}</i>"
+    if explicacion:
+        cuerpo += "\n\n" + explicacion
     enlaces = [f'📰 <a href="{html.escape(nota_link, quote=True)}">Noticia ({html.escape(fuente)})</a>']
     if link_8k:
         enlaces.append(f'🔗 <a href="{html.escape(link_8k, quote=True)}">Comunicado SEC</a>')
@@ -1201,14 +1222,16 @@ def procesar_nota(ctx, fuente, en, claves_nombre):
     reciente_8k = estado["recientes"].get(ticker)
     tiene_8k = bool(reciente_8k and _reciente(reciente_8k["hora"], 24))
     etiqueta = ("🏷 Nota de prensa + 8-K" if tiene_8k
-                else "🏷 Solo nota de prensa (8-K aún no publicado)")
+                else "🏷 Solo nota de prensa (el 8-K o 6-K aún no está publicado)")
     nombre = limpiar_nombre(NOMBRES_SEC.get(ticker, ticker))
     link_8k = reciente_8k["link"] if tiene_8k else None
+    explicacion = (bloque_explicacion(None, ctx["headers"], nombre, ticker, texto_directo=texto)
+                   if MODO_CARTERA and texto else "")
     mensaje = armar_mensaje_nota(ticker, nombre, categoria, etiqueta, resumen, link, fuente,
-                                 link_8k, webull, otras, precios)
+                                 link_8k, webull, otras, precios, explicacion)
     if len(mensaje) > 4000:
         mensaje = armar_mensaje_nota(ticker, nombre, categoria, etiqueta, recortar(resumen, 300),
-                                     link, fuente, link_8k, webull, otras, precios)
+                                     link, fuente, link_8k, webull, otras, precios, explicacion)
     resultado = enviar_telegram(mensaje)
     if not resultado:
         return "fallo"
