@@ -119,6 +119,18 @@ ITEM_RE = re.compile(r"Item\s+(\d\.\d{2})")
 ACC_RE = re.compile(r"accession-number=([\d-]+)")
 
 
+def _registrar_aviso(texto):
+    """Copia local del aviso en ../registro_avisos.jsonl (el mismo que usa el escáner) para poder consultarlo."""
+    try:
+        t = html.unescape(re.sub(r"<[^>]+>", "", texto or "")).strip()[:3500]
+        fila = {"t": datetime.now(ZoneInfo("Europe/Madrid")).isoformat(timespec="seconds"), "origen": "bot de noticias de cartera",
+                "tipo": "noticia de cartera", "simbolo": "", "texto": t}
+        with open(Path(__file__).resolve().parent.parent / "registro_avisos.jsonl", "a", encoding="utf8") as fh:
+            fh.write(json.dumps(fila, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
 def enviar_telegram(mensaje, responder_a=None):
     """Devuelve el id del mensaje enviado (o True si no se pudo leer) y False si falla."""
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
@@ -136,6 +148,7 @@ def enviar_telegram(mensaje, responder_a=None):
         if r.status_code != 200:
             print(f"Telegram devolvió {r.status_code}: {r.text}")
             return False
+        _registrar_aviso(mensaje)
         try:
             return r.json()["result"]["message_id"]
         except Exception:
