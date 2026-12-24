@@ -1035,6 +1035,12 @@ def _ensamblar(cabecera, precios, noticia, mencionados, enlaces):
     return "\n\n".join(b for b in bloques if b)
 
 
+def enlace_grafico(ticker):
+    """Línea final '📈 Ver gráfico' con el gráfico de TradingView."""
+    simbolo = quote(ticker.replace("-", "."), safe=".")
+    return f'📈 <a href="https://www.tradingview.com/symbols/{simbolo}/">Ver gráfico</a>'
+
+
 def armar_mensaje(ticker, nombre, motivos, extractos, link, noticia=None, webull=None,
                   mencionados=(), precios=(), etiqueta="", explicacion=""):
     """Aviso disparado por un 8-K."""
@@ -1060,6 +1066,7 @@ def armar_mensaje(ticker, nombre, motivos, extractos, link, noticia=None, webull
     enlaces.append(f'🔗 <a href="{html.escape(link, quote=True)}">Comunicado SEC</a>')
     if webull:
         enlaces.append(f'📈 <a href="{html.escape(webull, quote=True)}">Cotización en Webull</a>')
+    enlaces.append(enlace_grafico(ticker))
 
     cabecera = "🚨 " + _titulo("8-K", ticker, nombre)
     if etiqueta:
@@ -1082,6 +1089,7 @@ def armar_mensaje_nota(ticker, nombre, categoria, etiqueta, resumen, nota_link, 
         enlaces.append(f'🔗 <a href="{html.escape(link_8k, quote=True)}">Comunicado SEC</a>')
     if webull:
         enlaces.append(f'📈 <a href="{html.escape(webull, quote=True)}">Cotización en Webull</a>')
+    enlaces.append(enlace_grafico(ticker))
     cabecera = "🚨 " + _titulo("Nota de prensa", ticker, nombre) + f"\n{html.escape(etiqueta)}"
     return _ensamblar(cabecera, precios, cuerpo, mencionados, enlaces)
 
@@ -1423,7 +1431,7 @@ def revisar_6k(ctx, mapa_cik):
             continue
         mensaje = (f"📄 <b>6-K: {html.escape(t)}</b> — {html.escape(nombre)}\n"
                    f"{explicacion}\n\nInforme de empresa extranjera (equivale a un 8-K)\n"
-                   f"🔗 <a href=\"{html.escape(link)}\">Abrir en el SEC</a>")
+                   f"🔗 <a href=\"{html.escape(link)}\">Abrir en el SEC</a>\n{enlace_grafico(t)}")
         if enviar_telegram(mensaje):
             enviados += 1
         else:
