@@ -131,8 +131,55 @@ def _registrar_aviso(texto):
         pass
 
 
+SILENCIO_DESDE, SILENCIO_HASTA = 23, 9   # hora de Madrid: de noche no se envía nada
+PENDIENTES_FILE = Path("pendientes_noche.json")
+
+
+def en_silencio(ahora=None):
+    """True entre las 23:00 y las 9:00 (Madrid)."""
+    h = (ahora or datetime.now(MADRID)).hour
+    return h >= SILENCIO_DESDE or h < SILENCIO_HASTA
+
+
+def _leer_pendientes():
+    try:
+        return json.loads(PENDIENTES_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def vaciar_pendientes():
+    """A partir de las 9:00 manda lo que salió de noche, con la hora a la que se detectó."""
+    pendientes = _leer_pendientes()
+    if not pendientes or en_silencio():
+        return
+    if not enviar_telegram(f"🌅 <b>Noticias de la noche</b> ({len(pendientes)})"):
+        return
+    while pendientes:
+        p = pendientes[0]
+        texto = p["msg"]
+        prefijo = f"🕒 <i>Detectada a las {html.escape(p['hora'][11:16])}</i>\n"
+        if len(texto) + len(prefijo) <= 4090:
+            texto = prefijo + texto
+        if not enviar_telegram(texto):
+            break
+        pendientes.pop(0)
+        time.sleep(0.5)
+    if pendientes:
+        PENDIENTES_FILE.write_text(json.dumps(pendientes, ensure_ascii=False), encoding="utf-8")
+    else:
+        PENDIENTES_FILE.unlink(missing_ok=True)
+
+
 def enviar_telegram(mensaje, responder_a=None):
-    """Devuelve el id del mensaje enviado (o True si no se pudo leer) y False si falla."""
+    """Devuelve el id del mensaje enviado (o True si no se pudo leer) y False si falla.
+    De 23:00 a 9:00 no se envía: se guarda y sale a las 9:00 (vaciar_pendientes)."""
+    if en_silencio():
+        pendientes = _leer_pendientes()
+        pendientes.append({"hora": datetime.now(MADRID).isoformat(timespec="seconds"), "msg": mensaje})
+        PENDIENTES_FILE.write_text(json.dumps(pendientes, ensure_ascii=False), encoding="utf-8")
+        print("  (silencio nocturno: aviso guardado para las 9:00)")
+        return True
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     payload = {
         "chat_id": TELEGRAM_CHAT_ID,
@@ -1505,6 +1552,7 @@ def revisar_globenewswire_google(ctx):
 def main():
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
         sys.exit("Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID.")
+    vaciar_pendientes()
     if not SEC_USER_AGENT:
         sys.exit("Falta SEC_USER_AGENT (nombre y email reales, lo exige el SEC).")
 
