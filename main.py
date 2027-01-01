@@ -131,14 +131,15 @@ def _registrar_aviso(texto):
         pass
 
 
-SILENCIO_DESDE, SILENCIO_HASTA = 23, 9   # hora de Madrid: de noche no se envía nada
+ENVIO_DESDE, ENVIO_HASTA = (9, 0), (17, 15)   # hora de Madrid: solo se envía dentro de esta franja
 PENDIENTES_FILE = Path("pendientes_noche.json")
 
 
 def en_silencio(ahora=None):
-    """True entre las 23:00 y las 9:00 (Madrid)."""
-    h = (ahora or datetime.now(MADRID)).hour
-    return h >= SILENCIO_DESDE or h < SILENCIO_HASTA
+    """True fuera de la franja de envío (9:00-17:15, Madrid)."""
+    t = ahora or datetime.now(MADRID)
+    minutos = t.hour * 60 + t.minute
+    return not (ENVIO_DESDE[0] * 60 + ENVIO_DESDE[1] <= minutos < ENVIO_HASTA[0] * 60 + ENVIO_HASTA[1])
 
 
 def _leer_pendientes():
@@ -149,11 +150,11 @@ def _leer_pendientes():
 
 
 def vaciar_pendientes():
-    """A partir de las 9:00 manda lo que salió de noche, con la hora a la que se detectó."""
+    """Al abrirse la franja de envío (9:00) manda lo que salió fuera de ella, con la hora a la que se detectó."""
     pendientes = _leer_pendientes()
     if not pendientes or en_silencio():
         return
-    if not enviar_telegram(f"🌅 <b>Noticias de la noche</b> ({len(pendientes)})"):
+    if not enviar_telegram(f"🌅 <b>Noticias desde el último envío</b> ({len(pendientes)})"):
         return
     while pendientes:
         p = pendientes[0]
@@ -173,12 +174,12 @@ def vaciar_pendientes():
 
 def enviar_telegram(mensaje, responder_a=None):
     """Devuelve el id del mensaje enviado (o True si no se pudo leer) y False si falla.
-    De 23:00 a 9:00 no se envía: se guarda y sale a las 9:00 (vaciar_pendientes)."""
+    Fuera de 9:00-17:15 no se envía: se guarda y sale a las 9:00 (vaciar_pendientes)."""
     if en_silencio():
         pendientes = _leer_pendientes()
         pendientes.append({"hora": datetime.now(MADRID).isoformat(timespec="seconds"), "msg": mensaje})
         PENDIENTES_FILE.write_text(json.dumps(pendientes, ensure_ascii=False), encoding="utf-8")
-        print("  (silencio nocturno: aviso guardado para las 9:00)")
+        print("  (fuera de horario de envío: aviso guardado para las 9:00)")
         return True
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     payload = {
